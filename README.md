@@ -9,18 +9,22 @@ A modular Python MVP that plans a research topic, runs independent Tavily search
 
 The dependencies are pinned to stable releases available on December 15, 2026. LangGraph and current Streamlit releases require Python 3.11+.
 
-## Setup
+## Shared Docker host
+
+Use [the shared-host guide](SHARED_HOST.md) to run one API and one dashboard for both users. Docker publishes only the dashboard on the host's loopback address. Remote users reach it through a key-authenticated SSH tunnel. The API owns two persistent named volumes.
+
+## Native setup
 
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
 Set `GEMINI_API_KEY` and `TAVILY_API_KEY` in `.env`. Never commit this file. The default SQLite database and Chroma data are stored under `storage/`.
 
-## Run
+## Native run
 
 Start the API:
 

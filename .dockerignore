@@ -1,0 +1,14 @@
+# Only send the application, dependency list and offline tests to the builder.
+# This excludes .env*, .git, local storage, caches, keys and virtual environments.
+**
+!requirements.txt
+!main.py
+!agents/*.py
+!api/*.py
+!config/*.py
+!database/*.py
+!frontend/*.py
+!memory/*.py
+!orchestration/*.py
+!tools/*.py
+!tests/*.py

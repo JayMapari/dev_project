@@ -4,6 +4,10 @@ from __future__ import annotations
 from config.settings import get_settings
 
 
+class TavilyAuthenticationError(RuntimeError):
+    """Tavily rejected the configured search key."""
+
+
 def normalize_results(response: dict) -> list[dict]:
     """Normalize Tavily records and discard malformed or duplicate URLs."""
     normalized = []
@@ -28,12 +32,15 @@ def search_web(query: str, max_results: int = 5) -> list[dict]:
     key = get_settings().tavily_api_key
     if not key:
         raise RuntimeError("TAVILY_API_KEY is required for web research")
-    try:
-        from tavily import TavilyClient
+    from tavily import TavilyClient
+    from tavily.errors import InvalidAPIKeyError
 
+    try:
         response = TavilyClient(api_key=key).search(
             query=query, max_results=max(1, min(max_results, 10)), include_answer=False
         )
+    except InvalidAPIKeyError as exc:
+        raise TavilyAuthenticationError() from exc
     except Exception as exc:
-        raise RuntimeError(f"Tavily search failed: {exc}") from exc
+        raise RuntimeError("Tavily search failed") from exc
     return normalize_results(response)

@@ -76,6 +76,22 @@ def update_session(research_id: str, *, status: str, stage: str, payload: dict) 
         db.execute("INSERT INTO research_events(research_id,event,created_at) VALUES (?,?,?)", (research_id, stage, now))
 
 
+def queue_report_retry(research_id: str, updated_at: str, agent: str) -> bool:
+    """Claim the failed snapshot once, even if two dashboards click Retry."""
+    now = datetime.now(timezone.utc).isoformat()
+    with connection() as db:
+        changed = db.execute(
+            "UPDATE research_sessions SET status='queued',stage=?,updated_at=? "
+            "WHERE research_id=? AND status='failed' AND updated_at=?",
+            (agent, now, research_id, updated_at),
+        )
+        if not changed.rowcount:
+            return False
+        db.execute("INSERT INTO research_events(research_id,event,created_at) VALUES (?,?,?)",
+                   (research_id, "retry_" + agent, now))
+        return True
+
+
 def get_session(research_id: str) -> dict | None:
     """Return a serialized session with decoded result payload."""
     with connection() as db:

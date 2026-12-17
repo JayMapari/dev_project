@@ -5,6 +5,16 @@ langgraph = pytest.importorskip("langgraph")
 
 from orchestration.graph import build_graph
 from orchestration.state import initial_state
+from config.settings import get_settings
+
+
+@pytest.fixture(autouse=True)
+def offline_graph(monkeypatch):
+    # Graph fixtures have synthetic URLs. Keep their network boundary offline.
+    monkeypatch.setenv("CONTENT_EXTRACTION_ENABLED", "false")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 def test_graph_runs_complete_research_and_merges_sources():

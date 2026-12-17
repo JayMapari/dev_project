@@ -10,6 +10,7 @@ def research_task(task: str, search_fn=search_web) -> dict:
     findings = []
     for result in results:
         findings.append({
+            **result,
             "task": task,
             "title": result.get("title", "Untitled source"),
             "url": result["url"],
@@ -22,12 +23,28 @@ def research_task(task: str, search_fn=search_web) -> dict:
 
 def merge_findings(groups: list[dict]) -> list[dict]:
     """Merge task results once per canonical URL, preserving first occurrence."""
-    seen: set[str] = set()
-    merged = []
+    merged = {}
     for group in groups:
-        for finding in group.get("findings", []):
+        for original in group.get("findings", []):
+            finding = original.copy()
+            alternatives = finding.pop("also_found", [])
             url = finding.get("url", "").strip().rstrip("/")
-            if url and url not in seen:
-                seen.add(url)
-                merged.append({**finding, "url": url})
-    return merged
+            if not url:
+                continue
+            if url not in merged:
+                merged[url] = {**finding, "url": url}
+                if url != finding["url"]:
+                    merged[url]["original_url"] = finding["url"]
+            else:
+                primary = merged[url]
+                for key, value in finding.items():
+                    if value is not None and primary.get(key) in (None, ""):
+                        primary[key] = value
+                # A different query may surface conflicting text on the same page.
+                match = finding.copy()
+                if match.get("content") == primary.get("content"):
+                    match.pop("content", None)
+                primary.setdefault("also_found", []).append(match)
+            if alternatives:
+                merged[url].setdefault("also_found", []).extend(alternatives)
+    return list(merged.values())

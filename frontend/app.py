@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 import requests
 import streamlit as st
 
+from tools.source_metadata import domain
+
 API_URL = os.getenv("RESEARCH_API_URL", "http://localhost:8000")
 
 
@@ -15,6 +17,125 @@ def api_get(path: str):
     response = requests.get(f"{API_URL}{path}", timeout=10)
     response.raise_for_status()
     return response.json()
+
+
+def show_research_tasks(result: dict) -> None:
+    """Render the search phase separately from total workflow time."""
+    tasks = result.get("task_progress", {})
+    if not tasks:
+        return
+    completed = sum(row["status"] == "completed" for row in tasks.values())
+    failed = sum(row["status"] == "failed" for row in tasks.values())
+    finished = completed + failed
+    duration = result.get("research_duration_ms")
+    if duration is None and result.get("research_started_at"):
+        start = datetime.fromisoformat(result["research_started_at"])
+        duration = max(0, (datetime.now(timezone.utc) - start).total_seconds() * 1000)
+
+    st.markdown("**Research tasks**")
+    st.progress(finished / len(tasks), text=f"{finished} of {len(tasks)} finished")
+    summary = f"{completed} completed · {failed} failed"
+    if duration is not None:
+        summary += f" · {duration / 1000:.2f} seconds in search"
+    st.caption(summary)
+    if failed and result.get("sources"):
+        st.warning("Some searches failed. Only the available sources are used for analysis.")
+    with st.expander("Search details", expanded=bool(failed) or finished < len(tasks)):
+        for task, row in tasks.items():
+            details = [row["status"].capitalize()]
+            if "duration_ms" in row:
+                details.append(f"{row['duration_ms'] / 1000:.2f}s")
+            if "source_count" in row:
+                details.append(f"{row['source_count']} sources")
+            if row.get("error"):
+                details.append(row["error"])
+            st.text(f"{task}\n{' · '.join(details)}")
+
+
+def source_link(source: dict) -> None:
+    url = source.get("url")
+    st.text(source.get("title") or "Untitled source")
+    if domain(url):
+        st.link_button("Open " + domain(url), url)
+    else:
+        st.caption("Web address unavailable or invalid")
+
+
+def show_extraction(result: dict) -> None:
+    stats = result.get("extraction_stats")
+    if not stats:
+        return
+    if stats.get("warning"):
+        st.warning(stats["warning"])
+        return
+    st.subheader("Content extraction")
+    attempts, successes, failures = st.columns(3)
+    attempts.metric("Pages attempted", stats["attempted"])
+    successes.metric("Successful extractions", stats["successful"])
+    failures.metric("Failed extractions", stats["failed"])
+    metadata, duration, cached = st.columns(3)
+    metadata.metric("Metadata fields recovered", stats["metadata_recovered"])
+    duration.metric("Extraction duration", f"{stats['duration_ms'] / 1000:.3f} s")
+    cached.metric("Cache hits", stats["cache_hits"])
+    st.caption(f"{stats['tavily_reused']} used Tavily content · {stats['skipped']} skipped · "
+               "Attempts include reused and cached pages.")
+    if stats["failed"]:
+        with st.expander("Pages that kept their original search results"):
+            for row in result.get("sources", []):
+                details = row.get("extraction", {})
+                if details.get("status") == "failed":
+                    st.text(f"{row.get('title') or row.get('url')} — {details['reason']}")
+
+
+def show_credibility(result: dict) -> None:
+    summary = result.get("source_credibility") or {}
+    rows = [r for r in result.get("sources", []) if r.get("credibility_score") is not None]
+    if not rows:
+        for warning in summary.get("warnings", []):
+            st.warning(warning)
+        if result.get("sources"):
+            with st.expander("Collected sources"):
+                for source in result["sources"]:
+                    source_link(source)
+        return
+
+    st.subheader("Source Credibility")
+    st.caption("Heuristic scores guide reading order. They measure neither statistical confidence nor factual accuracy.")
+    for warning in summary.get("warnings", []):
+        st.warning(warning)
+    total, priority, groups = st.columns(3)
+    total.metric("Evaluated sources", len(rows))
+    priority.metric("Prioritized", sum(bool(r.get("prioritized")) for r in rows))
+    groups.metric("Evidence groups", summary.get("groups", len(rows)))
+    st.caption(f"Priority starts at {summary['min_score']}/100 for relevant, accessible sources. "
+               f"Evaluation took {summary['duration_ms']} ms · {summary['version']}")
+    st.markdown("**Score distribution**")
+    for column, lower in zip(st.columns(5), range(0, 100, 20)):
+        count = sum(lower <= r["credibility_score"] < lower + 20 or
+                    (lower == 80 and r["credibility_score"] == 100) for r in rows)
+        label = f"{lower}–< {lower + 20}" if lower < 80 else "80–100"
+        column.progress(count / len(rows), text=f"{label} · {count}")
+    st.dataframe([
+        {"Rank": i, "Score": r["credibility_score"], "Classification": r["source_type"],
+         "Title": r.get("title") or "Untitled", "Group": r["evidence_group"],
+         "Source": r["url"] if domain(r.get("url")) else None}
+        for i, r in enumerate(rows, 1)
+    ], hide_index=True, column_config={"Source": st.column_config.LinkColumn("Source", display_text="Open")})
+    with st.expander("Inspect scores and missing metadata"):
+        choice = st.selectbox("Source rank", range(len(rows)),
+                              format_func=lambda i: f"{i+1} · {rows[i]['credibility_score']}/100 · {rows[i].get('title') or rows[i]['url']}",
+                              key="source_" + result["research_id"])
+        selected = rows[choice]
+        source_link(selected)
+        st.text(selected["credibility_explanation"])
+        st.caption(f"Metadata completeness {selected['metadata_completeness']}%")
+        st.dataframe([{"Component": k.capitalize(), "Score": v, "Weight (%)": summary["weights"][k]}
+                      for k, v in selected["credibility_components"].items()], hide_index=True)
+        for warning in selected["evaluation_warnings"]:
+            st.warning(warning)
+        st.json(selected["source_metadata"])
+        if selected.get("extraction"):
+            st.json(selected["extraction"])
 
 
 def show_activity(result: dict) -> None:
@@ -27,6 +148,8 @@ def show_activity(result: dict) -> None:
         messages = {
             "planner": "Gemini is planning the searches",
             "researcher": "Searching for sources",
+            "extraction": "Extracting article text and missing metadata",
+            "credibility": "Evaluating source quality and grouping syndicated coverage",
             "analysis": "Gemini is analyzing the collected sources",
             "fact_checker": "Checking claims against the sources",
             "writer": "Writing the report",
@@ -54,6 +177,7 @@ def show_activity(result: dict) -> None:
         details.append("Checking every 3 seconds")
     if details:
         st.caption(" · ".join(details))
+    show_research_tasks(result)
     if agents:
         with st.expander("Agent details"):
             st.json(agents)
@@ -125,10 +249,8 @@ def show_progress(research_id: str):
             # Stop the timer once the job finishes.
             st.rerun()
         show_activity(result)
-        if result.get("sources"):
-            with st.expander("Collected sources"):
-                for source in result["sources"]:
-                    st.markdown(f"- [{source.get('title', 'Source')}]({source.get('url')})")
+        show_extraction(result)
+        show_credibility(result)
         if result["status"] == "completed":
             report = api_get(f"/research/{research_id}/report")
             st.subheader("Executive summary")
@@ -142,9 +264,23 @@ def show_progress(research_id: str):
             st.json(result.get("verified_claims", []))
             st.subheader("References")
             for ref in report.get("references", []):
-                st.markdown(f"- [{ref.get('title', ref.get('url'))}]({ref.get('url')})")
+                source_link(ref)
         elif result.get("errors"):
-            st.error("\n".join(result["errors"]))
+            retry = result.get("retry_stage")
+            errors = result["errors"]
+            if retry and errors == ["Research workflow failed (RuntimeError)"]:
+                # Older sessions did not record a provider-specific reason.
+                step = "Report writing" if retry == "writer" else "Report review"
+                st.error(f"{step} stopped before completion. This session did not record the exact cause.")
+            else:
+                st.error("\n".join(errors))
+            if retry in ("writer", "reviewer"):
+                st.caption("Retry uses Gemini with the saved research. No searches or downloads are repeated.")
+                label = "Retry report writing" if retry == "writer" else "Retry report review"
+                if st.button(label, type="primary"):
+                    response = requests.post(f"{API_URL}/research/{research_id}/retry", timeout=10)
+                    response.raise_for_status()
+                    st.rerun()
             if result.get("agent_status", {}).get("researcher") == "failed":
                 if st.button("Check current Tavily key"):
                     check = api_get("/research/tavily-access")

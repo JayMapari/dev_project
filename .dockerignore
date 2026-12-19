@@ -11,4 +11,12 @@
 !memory/*.py
 !orchestration/*.py
 !tools/*.py
+!uploads/*.py
 !tests/*.py
+!document_generation/
+!document_generation/**
+!docker/
+!docker/document-compiler/
+!docker/document-compiler/**
+!scripts/
+!scripts/**

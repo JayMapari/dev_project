@@ -228,7 +228,8 @@ def test_graph_api_dashboard_and_legacy_session(monkeypatch, tmp_path):
     graph = build_graph(agents(seen))
     monkeypatch.setattr("orchestration.graph.build_graph", lambda: graph)
     monkeypatch.setattr(db, "_db_path", lambda: tmp_path / "offline.db")
-    with TestClient(create_app()) as client:
+    from auth_test_utils import authenticated_app
+    with TestClient(authenticated_app()) as client:
         rid = client.post("/research", json={"topic": "Solar storage"}).json()["research_id"]
         result = client.get("/research/" + rid).json()
         assert result["status"] == "completed" and result["sources"] == seen

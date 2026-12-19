@@ -7,7 +7,7 @@ export type Panel = typeof tabs[number]
 export const agentNames:Record<string,string> = {
   planner:'Planning the research',researcher:'Searching for sources',extraction:'Reading source material',
   credibility:'Evaluating credibility',analysis:'Analyzing the evidence',fact_checker:'Checking claims',
-  writer:'Writing the report',reviewer:'Reviewing the report',
+  writer:'Writing the report',paper_writer:'Drafting the research paper',reviewer:'Reviewing the document',
 }
 const label = (key:string)=>key.replaceAll('_',' ')
 export function ActivityList({data}:{data:Research}) {

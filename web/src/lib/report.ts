@@ -1,4 +1,4 @@
-import type { Report, Research, Source } from '@/api'
+import type { Report, Research, ResearchPaper, Source } from '@/api'
 
 export function safeUrl(raw?: string) {
   try {
@@ -56,4 +56,21 @@ export function documentText(data: Research, report: Report) {
   if (refs.length) sections.push('## References\n\n' + refs.map((ref, index) =>
     `${index + 1}. [${sourceTitle(ref).replace(/[[\]]/g,'')}](<${safeUrl(ref.url)}>)`).join('\n'))
   return ['# ' + data.query, ...sections].join('\n\n')
+}
+
+export function paperDocumentText(data: Research, paper: ResearchPaper) {
+  const details=paper.paper_details||{author_name:'',department:'',institution:'',academic_year:'',acknowledgment:''}
+  const sections = [
+    '# ' + paper.title,
+    [details.author_name||'[Student name]',details.department||'[Department / program]',
+      details.institution||'[College / university]',`Academic Year: ${details.academic_year||'[Academic year]'}`].join('\n'),
+    '## Abstract\n\n' + paper.abstract,
+    paper.keywords.length ? '**Index Terms—** ' + paper.keywords.join(', ') : '',
+    ...paper.sections.map(s => '## ' + s.title + '\n\n' + s.content),
+  ].filter(Boolean)
+  if (details.acknowledgment) sections.push('## Acknowledgment\n\n' + details.acknowledgment)
+  if (paper.references.length) sections.push('## References\n\n' + paper.references.map((ref,index) =>
+    `${index + 1}. ${[ref.author,sourceTitle(ref),ref.publisher,ref.published_date].filter(Boolean).join('. ')}. ${safeUrl(ref.url)}`).join('\n'))
+  sections.push('---\n\nCollege research paper draft based on cited secondary sources. Verify claims, references, and the college’s format and AI-use requirements before submission.')
+  return sections.join('\n\n')
 }

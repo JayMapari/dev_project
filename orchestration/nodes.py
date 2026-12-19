@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from functools import cache
+from inspect import Parameter, signature
 from threading import BoundedSemaphore
 from time import perf_counter
 from typing import Callable
@@ -10,9 +11,11 @@ from typing import Callable
 from langgraph.config import get_stream_writer
 
 from agents.analyzer import analyze
+from agents.claim_extraction import extract_claims
 from agents.credibility import evaluate_sources
 from agents.fact_checker import verify_claims
 from agents.planner import create_plan
+from agents.paper_writer import write_paper
 from agents.researcher import merge_findings, research_task
 from agents.reviewer import review_report
 from agents.writer import write_report
@@ -36,8 +39,10 @@ def make_nodes(overrides: dict[str, Callable] | None = None, *, limit: int = 3) 
         "extract_content": enrich_sources,
         "credibility": evaluate_sources,
         "analysis": analyze,
+        "claim_extraction": extract_claims,
         "fact_check": verify_claims,
         "writer": write_report,
+        "paper_writer": write_paper,
         "reviewer": review_report,
     }
     functions.update(overrides or {})
@@ -126,11 +131,28 @@ def make_nodes(overrides: dict[str, Callable] | None = None, *, limit: int = 3) 
 
     def analysis_node(state: ResearchState) -> dict:
         analysis = functions["analysis"](state["user_query"], state.get("research_findings", []))
-        return {"analysis": analysis, "agent_status": {"analysis": "completed", "fact_checker": "running"}}
+        return {"analysis": analysis,
+                "agent_status": {"analysis": "completed", "claim_extraction": "running"}}
+
+    def claim_extraction_node(state: ResearchState) -> dict:
+        extraction = functions["claim_extraction"](
+            state.get("analysis", {}), state.get("research_findings", [])
+        )
+        return {
+            "atomic_claims": extraction["atomic_claims"],
+            "non_factual_statements": extraction["non_factual_statements"],
+            "agent_status": {"claim_extraction": "completed", "fact_checker": "running"},
+        }
 
     def fact_node(state: ResearchState) -> dict:
-        claims = functions["fact_check"](state.get("analysis", {}), state.get("research_findings", []))
-        return {"verified_claims": claims, "agent_status": {"fact_checker": "completed", "writer": "running"}}
+        # Keep the Fact Checker interface and response schema unchanged while
+        # directing it to the extracted atomic claims rather than compound notes.
+        check_input = {"key_points": [row["claim"] for row in state.get("atomic_claims", [])]}
+        claims = (functions["fact_check"](check_input, state.get("research_findings", []))
+                  if check_input["key_points"] else [])
+        output_stage = "paper_writer" if state.get("output_format") == "ieee_paper" else "writer"
+        return {"verified_claims": claims,
+                "agent_status": {"fact_checker": "completed", output_stage: "running"}}
 
     def writer_node(state: ResearchState) -> dict:
         report = functions["writer"](
@@ -139,17 +161,62 @@ def make_nodes(overrides: dict[str, Callable] | None = None, *, limit: int = 3) 
         )
         return {"final_report": report, "agent_status": {"writer": "completed", "reviewer": "running"}}
 
+    def paper_writer_node(state: ResearchState) -> dict:
+        paper_writer = functions["paper_writer"]
+        context = {
+            "plan": state.get("research_plan", {}),
+            "tasks": [{"task": task, **state.get("task_progress", {}).get(task, {})}
+                      for task in state.get("research_tasks", [])],
+            "depth": state.get("research_depth", "detailed"),
+            "paper_details": state.get("paper_details", {}),
+        }
+        try:
+            params = signature(paper_writer).parameters
+            accepts_all = any(param.kind == Parameter.VAR_KEYWORD for param in params.values())
+            writer_context = context if accepts_all else {key: value for key, value in context.items()
+                                                           if key in params}
+        except (TypeError, ValueError):
+            writer_context = {}
+        paper = paper_writer(
+            state["user_query"], state.get("analysis", {}), state.get("verified_claims", []),
+            state.get("research_findings", []), state.get("review_feedback", ""),
+            **writer_context,
+        )
+        return {"final_paper": paper,
+                "agent_status": {"paper_writer": "completed", "reviewer": "running"}}
+
     def reviewer_node(state: ResearchState) -> dict:
-        review = functions["reviewer"](state["user_query"], state.get("final_report", {}), state.get("research_findings", []))
+        reviewer = functions["reviewer"]
+        context = {
+            "plan": state.get("research_plan", {}),
+            "tasks": [{"task": task, **state.get("task_progress", {}).get(task, {})}
+                      for task in state.get("research_tasks", [])],
+            "verified_claims": state.get("verified_claims", []),
+            "analysis": state.get("analysis", {}),
+            "depth": state.get("research_depth", "detailed"),
+        }
+        try:
+            params = signature(reviewer).parameters
+            accepts_all = any(param.kind == Parameter.VAR_KEYWORD for param in params.values())
+            reviewer_context = context if accepts_all else {key: value for key, value in context.items()
+                                                            if key in params}
+        except (TypeError, ValueError):
+            reviewer_context = {}
+        is_paper = state.get("output_format") == "ieee_paper"
+        artifact = state.get("final_paper", {}) if is_paper else state.get("final_report", {})
+        args = (state["user_query"], artifact, state.get("research_findings", []))
+        review = reviewer(*args, **reviewer_context)
         needs_revision = bool(review.get("needs_revision"))
         prior_revisions = state.get("revision_count", 0)
         can_revise = needs_revision and prior_revisions < 2
         count = prior_revisions + (1 if can_revise else 0)
         return {
             "review_feedback": "; ".join(review.get("feedback", [])),
+            "coverage_evaluation": review.get("coverage_evaluation", {"summary": "", "aspects": []}),
             "review_needs_revision": can_revise,
             "revision_count": count,
-            "agent_status": {"reviewer": "completed", **({"writer": "running"} if can_revise else {})},
+            "agent_status": {"reviewer": "completed",
+                             **({"paper_writer" if is_paper else "writer": "running"} if can_revise else {})},
         }
 
     return {
@@ -159,7 +226,9 @@ def make_nodes(overrides: dict[str, Callable] | None = None, *, limit: int = 3) 
         "extract_content": extraction_node,
         "credibility": credibility_node,
         "analysis": analysis_node,
+        "claim_extraction": claim_extraction_node,
         "fact_check": fact_node,
         "writer": writer_node,
+        "paper_writer": paper_writer_node,
         "reviewer": reviewer_node,
     }

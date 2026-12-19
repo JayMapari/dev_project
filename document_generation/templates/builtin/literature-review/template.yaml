@@ -1,0 +1,13 @@
+template_id: literature-review
+template_version: '1.0'
+name: Literature Review
+description: Single-column literature review organized around synthesis and research gaps.
+compatible_document_types: [literature_review]
+compatible_skill_ids: [literature-review]
+required_sections: [Introduction, Review Method, Thematic Synthesis, Research Gaps, Conclusion, References]
+section_order: [Introduction, Review Method, Thematic Synthesis, Research Gaps, Conclusion]
+citation_style: ieee_numeric
+page_limit: null
+formatting: {page_size: A4, orientation: portrait, columns: 1, font_family: Times New Roman, font_size_pt: 10, line_spacing: 1.0, citation_style: ieee_numeric}
+supported_content_types: [paragraph, list, table, figure, equation, code]
+template_file: review.tex.j2

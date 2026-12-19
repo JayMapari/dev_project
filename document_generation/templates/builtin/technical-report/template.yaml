@@ -1,0 +1,13 @@
+template_id: technical-report
+template_version: '1.0'
+name: Technical Report
+description: Single-column report layout with numbered sections and appendices.
+compatible_document_types: [technical_report, research_report]
+compatible_skill_ids: [technical-report]
+required_sections: [Executive Summary, Introduction, Approach, Findings, Recommendations, References]
+section_order: [Executive Summary, Introduction, Approach, Findings, Recommendations, Conclusion]
+citation_style: ieee_numeric
+page_limit: null
+formatting: {page_size: A4, orientation: portrait, columns: 1, font_family: Times New Roman, font_size_pt: 11, line_spacing: 1.15, citation_style: ieee_numeric}
+supported_content_types: [paragraph, list, table, figure, equation, code]
+template_file: report.tex.j2

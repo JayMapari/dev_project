@@ -48,10 +48,31 @@ class Source(TypedDict, total=False):
     duplicate_of: str
 
 
+class AtomicClaim(TypedDict, total=False):
+    claim_id: str
+    claim: str
+    category: Literal[
+        "Numerical", "Statistical", "Historical", "Technical", "Comparative",
+        "Causal", "Predictive", "General factual",
+    ]
+    original_statement: str
+    source_statement_id: str
+    numerical_values: list[str]
+    dates_or_periods: list[str]
+    population: str | None
+    sample_size: str | None
+    experimental_conditions: list[str]
+    geographic_scope: list[str]
+    source_references: list[str]
+    qualifications: list[str]
+
+
 class ResearchState(TypedDict, total=False):
     research_id: str
     user_query: str
     research_depth: str
+    output_format: Literal["report", "ieee_paper"]
+    paper_details: dict[str, str]
     research_plan: dict[str, Any]
     research_tasks: list[str]
     research_task: str
@@ -63,8 +84,12 @@ class ResearchState(TypedDict, total=False):
     extraction_stats: dict[str, Any]
     source_credibility: dict[str, Any]
     analysis: dict[str, Any]
+    atomic_claims: list[AtomicClaim]
+    non_factual_statements: list[dict[str, str]]
     verified_claims: list[dict[str, Any]]
     final_report: dict[str, Any]
+    final_paper: dict[str, Any]
+    coverage_evaluation: dict[str, Any]
     review_feedback: str
     review_needs_revision: bool
     revision_count: int
@@ -72,12 +97,21 @@ class ResearchState(TypedDict, total=False):
     errors: Annotated[list[str], operator.add]
 
 
-def initial_state(research_id: str, user_query: str, depth: str = "detailed") -> ResearchState:
+def initial_state(
+    research_id: str,
+    user_query: str,
+    depth: str = "detailed",
+    output_format: Literal["report", "ieee_paper"] = "report",
+    *,
+    paper_details: dict[str, str] | None = None,
+) -> ResearchState:
     """Create fresh mutable containers for one research session."""
     return {
         "research_id": research_id,
         "user_query": user_query.strip(),
         "research_depth": depth,
+        "output_format": output_format,
+        "paper_details": dict(paper_details or {}),
         "research_plan": {},
         "research_tasks": [],
         "task_progress": {},
@@ -86,8 +120,12 @@ def initial_state(research_id: str, user_query: str, depth: str = "detailed") ->
         "extraction_stats": {},
         "source_credibility": {},
         "analysis": {},
+        "atomic_claims": [],
+        "non_factual_statements": [],
         "verified_claims": [],
         "final_report": {},
+        "final_paper": {},
+        "coverage_evaluation": {"summary": "", "aspects": []},
         "review_feedback": "",
         "review_needs_revision": False,
         "revision_count": 0,

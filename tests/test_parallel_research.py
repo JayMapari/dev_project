@@ -224,7 +224,8 @@ def test_live_task_updates_serialized_by_api(monkeypatch, tmp_path, parallel):
     monkeypatch.setattr("orchestration.graph.build_graph", lambda: graph)
     monkeypatch.setattr(db, "update_session", record)
     monkeypatch.setattr(tavily.TavilyClient, "search", wait_for_ui)
-    with TestClient(create_app()) as client, ThreadPoolExecutor(1) as pool:
+    from auth_test_utils import authenticated_app
+    with TestClient(authenticated_app()) as client, ThreadPoolExecutor(1) as pool:
         job = pool.submit(client.post, "/research", json={"topic": "Offline test"})
         try:
             assert ready.wait(10)

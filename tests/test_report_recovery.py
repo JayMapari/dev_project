@@ -11,12 +11,16 @@ from fastapi.testclient import TestClient
 from langchain_google_genai.chat_models import GoogleRateLimitError
 
 from agents import common
+from agents.claim_extraction import ClaimExtraction
+from agents.fact_checker import Verification
+from agents.paper_writer import PaperDraft
 from agents.reviewer import Review
 from agents.writer import Report
 from api.main import create_app
 from config.settings import get_settings
 from database import db
 from orchestration.state import initial_state
+from auth_test_utils import authenticated_app
 
 
 @pytest.fixture
@@ -86,11 +90,19 @@ def test_budget_is_json_safe_and_keeps_cited_sources():
 @pytest.mark.parametrize("stage", ["writer", "reviewer"])
 def test_retries_only_failed_tail(offline, stage):
     calls, responses = offline
-    with TestClient(create_app()) as client:
+    with TestClient(authenticated_app()) as client:
         state = seed(stage)
         if stage == "writer":
             responses.append(REPORT)
-        responses.append({"needs_revision": False})
+        responses.append({"needs_revision": False, "coverage_evaluation": {
+            "summary": "Solar energy coverage reviewed.",
+            "aspects": [{
+                "aspect": "Solar energy benefits", "status": "Fully covered",
+                "explanation": "The report addresses the central topic with cited evidence.",
+                "origin": "query", "importance": "essential",
+                "report_references": ["Study"], "evidence_references": [URL],
+            }],
+        }})
         assert client.get("/research/saved").json()["retry_stage"] == stage
         assert client.post("/research/saved/retry").status_code == 202
         result = client.get("/research/saved").json()
@@ -104,7 +116,7 @@ def test_retries_only_failed_tail(offline, stage):
 
 def test_failed_retry_keeps_draft_and_safe_error(offline):
     calls, responses = offline
-    with TestClient(create_app()) as client:
+    with TestClient(authenticated_app()) as client:
         seed("reviewer")
         responses.append(GoogleRateLimitError("secret detail"))
         assert client.post("/research/saved/retry").status_code == 202
@@ -113,6 +125,59 @@ def test_failed_retry_keeps_draft_and_safe_error(offline):
         assert "429" in result["errors"][0] and "Reviewer" in result["errors"][0]
         assert "secret detail" not in str(result) and len(calls) == 1
         assert db.get_session("saved")["payload"]["final_report"] == REPORT
+
+
+def test_claim_extraction_retry_resumes_saved_paper_research(offline):
+    calls, responses = offline
+    with TestClient(authenticated_app()) as client:
+        state = initial_state("claim-retry", "AI agents in the workplace", "brief", "ieee_paper")
+        state["agent_status"] = {
+            "planner": "completed", "researcher": "completed", "analysis": "completed",
+            "claim_extraction": "failed", "workflow": "failed",
+        }
+        state["research_findings"] = [{"url": URL, "title": "Workplace study", "content": "Evidence"}]
+        state["analysis"] = {
+            "summary": "AI agents can automate routine tasks in some offices.",
+            "key_points": [], "patterns_and_trends": [], "contradictions": [],
+        }
+        state["errors"] = ["Claim extraction — Gemini was unavailable. Try again later."]
+        db.create_session("claim-retry", "AI agents in the workplace", "brief")
+        db.update_session("claim-retry", status="failed", stage="failed", payload=state)
+
+        responses.extend([
+            {"statements": [{"statement_id": "summary:0", "classification": "factual",
+                             "claims": [{"claim": "AI agents can automate routine tasks in some offices",
+                                         "category": "General factual"}]}]},
+            {"claims": [{"claim": "AI agents can automate routine tasks in some offices",
+                          "status": "verified", "source_urls": [URL], "explanation": "Supported."}]},
+            {"title": "AI Agents in the Workplace", "abstract": "A source-based overview.",
+                 "keywords": ["AI agents", "workplace", "automation"],
+             "sections": [
+                 {"title": "Introduction", "content": "AI agents can automate routine tasks [1]."},
+                 {"title": "Background", "content": "Prior work is summarized."},
+                 {"title": "Scope", "content": "The topic is scoped."},
+                 {"title": "Methodology", "content": "This is a source synthesis."},
+                 {"title": "Discussion", "content": "Findings are qualified."},
+                 {"title": "Conclusion", "content": "A qualified conclusion."},
+             ]},
+            {"needs_revision": False, "feedback": [], "coverage_evaluation": {
+                "summary": "The paper covers the requested topic.",
+                "aspects": [{"aspect": "Workplace automation", "status": "Fully covered",
+                             "explanation": "The introduction addresses the topic with cited evidence.",
+                             "origin": "query", "importance": "essential",
+                             "report_references": ["I. INTRODUCTION"], "evidence_references": [URL]}],
+            }},
+        ])
+
+        assert client.get("/research/claim-retry").json()["retry_stage"] == "claim_extraction"
+        assert client.post("/research/claim-retry/retry").status_code == 202
+        result = client.get("/research/claim-retry").json()
+        assert result["status"] == "completed"
+        assert result["agent_status"]["claim_extraction"] == "completed"
+        assert result["atomic_claims"][0]["claim"].startswith("AI agents can automate routine tasks")
+        assert client.get("/research/claim-retry/paper").status_code == 200
+        assert [schema for schema, _ in calls] == [ClaimExtraction, Verification, PaperDraft, Review]
+        assert "retry_claim_extraction" in [event["event"] for event in result["events"]]
 
 
 def test_invalid_model_response_retry_is_bounded(offline):
@@ -126,7 +191,7 @@ def test_invalid_model_response_retry_is_bounded(offline):
 
 
 def test_retry_excludes_early_failures_and_duplicate_claims(offline):
-    with TestClient(create_app()) as client:
+    with TestClient(authenticated_app()) as client:
         seed("analysis")
         assert client.post("/research/saved/retry").status_code == 409
         assert client.post("/research/missing/retry").status_code == 404
@@ -141,7 +206,7 @@ def test_retry_excludes_early_failures_and_duplicate_claims(offline):
 def test_legacy_dashboard_recovery_action(offline, monkeypatch, stage, label):
     from streamlit.testing.v1 import AppTest
 
-    with TestClient(create_app()) as client:
+    with TestClient(authenticated_app()) as client:
         seed(stage)
         row = client.get("/research/saved").json()
     endpoints = {"readiness": {"missing_keys": []}, "history": [row], "saved": row}

@@ -97,7 +97,9 @@ def test_fixed_ranking_benchmark(monkeypatch):
             scores[enabled] = [mean(metric) for metric in zip(*quality)]
             print(f"enabled={enabled} P@3={scores[enabled][0]:.3f} nDCG@3={scores[enabled][1]:.3f} {calls}")
         print(f"Evaluation only per five sources, median cold={median(cold):.3f}ms warm={median(warm):.3f}ms")
-        assert counts[True] == counts[False] == {"search": 3, "model": 15}
+        # A claim-free report skips the Fact Checker call: planner, analysis,
+        # writer and reviewer each make one structured model call per query.
+        assert counts[True] == counts[False] == {"search": 3, "model": 12}
         assert all(new > old for new, old in zip(scores[True], scores[False]))
     finally:
         get_settings.cache_clear()

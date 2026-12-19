@@ -2,12 +2,15 @@
 
 A modular Python MVP that plans a research topic, runs independent Tavily searches in parallel with LangGraph, merges source records, analyzes evidence, checks claims, writes a cited report, and reviews it with at most two revisions.
 
+Database connectivity and migration notes are in [DATABASE.md](DATABASE.md).
+
 ## Requirements
 
 - Python 3.11 or newer
+- Node.js 20.19+ or 22.12+ for the web app
 - Gemini API key and Tavily API key for a live research run
 
-The dependencies are pinned to stable releases available on December 15, 2026. LangGraph and current Streamlit releases require Python 3.11+.
+The API dependencies are pinned to stable releases available on December 15, 2026. The web app uses React and Vite.
 
 ## Shared Docker host
 
@@ -32,13 +35,48 @@ Start the API:
 python main.py
 ```
 
-In a second terminal, start the dashboard:
+In a second terminal, start the web app:
 
 ```powershell
-streamlit run frontend/app.py
+cd web
+npm ci
+$env:RESEARCH_API_URL = "http://127.0.0.1:8000"
+npm run dev
 ```
 
-The API docs are available at `http://127.0.0.1:8000/docs`. `POST /research` returns a research ID immediately; poll `GET /research/{research_id}` for stage, agent status, sources, and results, then fetch `GET /research/{research_id}/report` after completion.
+When using the Compose API with the Vite dev server, leave `RESEARCH_API_URL` unset. Vite then forwards `/api/*` through the loopback-only dashboard gateway at `http://127.0.0.1:8501`; FastAPI stays off the host network. For a native API started with `python main.py`, set `RESEARCH_API_URL` to `http://127.0.0.1:8000` as shown above.
+
+Open `http://127.0.0.1:5173` and create an account or sign in. New research sessions are private to the signed-in account; older sessions without an account owner remain shared. The API docs are available at `http://127.0.0.1:8000/docs`; research endpoints require the account session.
+
+## Chat and selected agents
+
+The home composer opens in **Chat** mode for everyday questions and follow-up conversation. Chat uses the configured Gemini model directly and does not start planning, web search, fact checking, or report writing. Select **Research Agent** for a cited report or **Research Paper Agent** for an IEEE-style secondary-source paper draft. The paper option reuses the same planner, retrieval, claim checks, and reviewer, and replaces the standard report writer only for that session.
+
+Paper requests use the existing `POST /research` endpoint with optional `output_format: "ieee_paper"`; omitted values retain the existing `"report"` behavior. A completed draft is available to its owner as structured JSON at `GET /research/{research_id}/paper` or as an actual downloadable PDF at `GET /research/{research_id}/paper.pdf`. The PDF uses US Letter pages, a centered title and author block, 10-point Times-style body text, two-column flow, Roman-numbered sections, an unreferenced abstract of at most 250 words, 3–5 Index Terms, and compact numbered references. The writer produces 5–7 relevant body sections, requires Introduction and Conclusion, and selects at most ten ranked source references without padding. **Regenerate draft** reuses the saved evidence and does not repeat web searches. These are IEEE-style student drafts; conference-specific submission requirements still apply, and drafts are not peer reviewed or accuracy-certified. The workspace also supports Markdown export and print preview.
+
+On Windows, set `PAPER_FONT_HOST_DIR=C:/Windows/Fonts` in `.env` to embed the local Times New Roman font faces in generated PDFs. The font files are not copied into the repository. If they are unavailable, the API uses Liberation Serif, a metrically compatible fallback.
+
+Chat requires only `GEMINI_API_KEY`; it does not require Tavily. Each completed turn is stored in the active SQLAlchemy database and scoped to the signed-in account. The title is derived from the first message without an extra model call. To bound model input, a reply receives at most the latest 20 prior messages and 24,000 characters of prior conversation, plus the new message. Chat messages are limited to 4,000 characters.
+
+Chat also accepts the same private PDF and image uploads as the resource system. Docling extracts text locally; Chat waits for extraction before calling Gemini. It sends extracted text, not the original binary, with the question. Each chat can hold at most five attached documents. Page-aware excerpts are selected from the processed structure using question terms and are capped at 32,000 characters in total. The prompt treats document text as untrusted data and asks for filename/page references; those model-generated references are not independently verified. A partial or truncated extraction can miss relevant material, and this first version does not use embeddings or full-document semantic retrieval. The upload composer tells users that extracted text is sent to Gemini.
+
+Authenticated chat endpoints:
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /chat/readiness` | Returns whether Gemini is configured, without returning credentials. |
+| `GET /chat/conversations?limit=50` | Lists the signed-in user's conversations. |
+| `POST /chat/conversations` with `{"message":"..."}` | Creates a conversation and returns the first completed turn. |
+| `POST /chat/conversations/blank` | Creates a conversation shell before a document upload and first message. |
+| `GET /chat/conversations/{conversation_id}` | Returns one owned conversation and its messages. |
+| `POST /chat/conversations/{conversation_id}/messages` with `{"content":"..."}` | Adds a user message and assistant reply using recent context. |
+| `GET /chat/conversations/{conversation_id}/resources` | Lists attached resource metadata and processing state. |
+| `POST /chat/conversations/{conversation_id}/resources` with `{"resource_ids":[...]}` | Attaches caller-owned resources to the chat. |
+| `DELETE /chat/conversations/{conversation_id}/resources/{resource_id}` | Detaches a resource without deleting the private upload. |
+
+`POST /chat/conversations` also accepts optional `resource_ids` with up to five completed resources for its first turn. `GET /resources/status?resource_ids=...` returns bounded processing states so the client can wait for local OCR without polling the database directly.
+
+An unconfigured or unavailable Gemini provider returns a safe error, and a failed first reply does not leave an empty conversation row. A blank conversation is only created for the asynchronous document-upload flow so files can be processed before its first question is sent.
 
 ## Parallel research
 
@@ -128,12 +166,23 @@ python -m pytest
 
 Tests mock all LLM and web search boundaries. The graph integration test requires LangGraph from `requirements.txt`; no external API keys or network calls are needed.
 
+## End-to-end quality checks
+
+Run the full offline regression suite plus Docker, Nginx, and chat DELETE proxy checks with:
+
+```powershell
+.\scripts\quality-check.ps1
+```
+
+The script validates Compose configuration, rebuilds and waits for the API and dashboard, checks the running Nginx configuration, runs `pytest` inside the API container, and sends an unauthenticated chat `DELETE` through Nginx. The proxy check expects FastAPI to return `401`; a Nginx `403` indicates the chat route is blocking the method. The suite stubs model calls and uses temporary SQLite databases, so it does not send test content to Gemini or modify persistent app data or volumes.
+
 ## Project layout
 
 - `agents/`: isolated planner, researcher, analyzer, fact checker, writer, and reviewer logic
 - `orchestration/`: typed shared state, graph nodes, and LangGraph routing
 - `tools/`: Tavily search, conservative page extraction, citation validation, and PDF text extraction
-- `api/` and `frontend/`: FastAPI background workflow API and Streamlit dashboard
+- `api/` and `web/`: FastAPI background workflow API and React dashboard
+- `frontend/`: legacy Streamlit dashboard
 - `database/`: SQLite research session and execution history
 - `memory/`: lazy Sentence Transformers and persistent ChromaDB adapters
 - `tests/`: provider-independent unit and workflow tests
@@ -143,4 +192,4 @@ Tests mock all LLM and web search boundaries. The graph integration test require
 - LLM verification labels are evidence assessments, not guarantees of truth. Findings retain source URLs through analysis, checks, report references, and UI display.
 - The optional content extraction stage validates public HTTP(S) targets and redirect destinations.
 - Vector storage and PDF extraction are available as independent utilities; they are not on the initial live workflow path.
-- For production use, move workflow execution to a durable queue and add authentication, quotas, and deployment-specific observability.
+- Research requests require a Folio account. Provider credentials and provider quotas remain shared by the API host; production deployments still need usage quotas and deployment-specific observability.

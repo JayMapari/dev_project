@@ -16,6 +16,7 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       TAVILY_API_KEY: ${TAVILY_API_KEY:-}
       MODEL_NAME: ${MODEL_NAME:-gemini-3.8-flash}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Kolkata}
       PARALLEL_RESEARCH_ENABLED: "${PARALLEL_RESEARCH_ENABLED:-true}"
       MAX_PARALLEL_RESEARCH_TASKS: "${MAX_PARALLEL_RESEARCH_TASKS:-3}"
       SOURCE_CREDIBILITY_ENABLED: "${SOURCE_CREDIBILITY_ENABLED:-true}"
@@ -27,37 +28,142 @@ services:
       EXTRACTION_MAX_PAGES: "${EXTRACTION_MAX_PAGES:-10}"
       EXTRACTION_TIMEOUT_SECONDS: "${EXTRACTION_TIMEOUT_SECONDS:-5}"
       EXTRACTION_BUDGET_SECONDS: "${EXTRACTION_BUDGET_SECONDS:-12}"
+      DATABASE_BACKEND: sqlite
       DATABASE_URL: sqlite:////data/sqlite/research.db
+      POSTGRES_DATABASE_URL: ${POSTGRES_DATABASE_URL:-}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-}
+      DATABASE_POOL_SIZE: "${DATABASE_POOL_SIZE:-5}"
+      DATABASE_MAX_OVERFLOW: "${DATABASE_MAX_OVERFLOW:-5}"
+      DATABASE_POOL_TIMEOUT_SECONDS: "${DATABASE_POOL_TIMEOUT_SECONDS:-5}"
+      DATABASE_POOL_RECYCLE_SECONDS: "${DATABASE_POOL_RECYCLE_SECONDS:-1800}"
+      DATABASE_CONNECT_TIMEOUT_SECONDS: "${DATABASE_CONNECT_TIMEOUT_SECONDS:-5}"
       CHROMA_DB_PATH: /data/chroma
+      RESOURCE_STORAGE_PATH: /data/resources
+      HOME: /data/docling-cache
+      HF_HOME: /data/docling-cache/huggingface
+      XDG_CACHE_HOME: /data/docling-cache/.cache
+      RESOURCE_MAX_FILE_SIZE_MB: "${RESOURCE_MAX_FILE_SIZE_MB:-20}"
+      RESOURCE_MAX_ATTACHMENTS: "${RESOURCE_MAX_ATTACHMENTS:-5}"
+      RESOURCE_MAX_IMAGE_DIMENSION: "${RESOURCE_MAX_IMAGE_DIMENSION:-10000}"
+      RESOURCE_MAX_IMAGE_PIXELS: "${RESOURCE_MAX_IMAGE_PIXELS:-40000000}"
+      RESOURCE_MAX_PDF_PAGES: "${RESOURCE_MAX_PDF_PAGES:-500}"
+      RESOURCE_UPLOADS_PER_MINUTE: "${RESOURCE_UPLOADS_PER_MINUTE:-10}"
+      RESOURCE_OCR_ENABLED: "${RESOURCE_OCR_ENABLED:-true}"
+      RESOURCE_OCR_MAX_PAGES: "${RESOURCE_OCR_MAX_PAGES:-30}"
+      RESOURCE_OCR_TIMEOUT_SECONDS: "${RESOURCE_OCR_TIMEOUT_SECONDS:-120}"
+      RESOURCE_OCR_CONCURRENCY: "${RESOURCE_OCR_CONCURRENCY:-1}"
+      RESOURCE_OCR_QUEUE_SIZE: "${RESOURCE_OCR_QUEUE_SIZE:-8}"
+      RESOURCE_OCR_MAX_OUTPUT_CHARS: "${RESOURCE_OCR_MAX_OUTPUT_CHARS:-1000000}"
+      RESOURCE_OCR_LANGUAGE: "${RESOURCE_OCR_LANGUAGE:-en}"
+      DOCUMENT_COMPILER_URL: "${DOCUMENT_COMPILER_URL:-http://document-compiler:8080}"
+      DOCUMENT_COMPILER_TOKEN: "${DOCUMENT_COMPILER_TOKEN:-}"
+      DOCUMENT_RENDER_SIGNING_KEY: "${DOCUMENT_RENDER_SIGNING_KEY:-}"
+      PAPER_FONT_DIR: /app/paper-fonts
       ANONYMIZED_TELEMETRY: "false"
       HF_HUB_DISABLE_TELEMETRY: "1"
     volumes:
       - sqlite_data:/data/sqlite
       - chroma_data:/data/chroma
+      - resource_data:/data/resources
+      - docling_model_cache:/data/docling-cache
+      - ${PAPER_FONT_HOST_DIR:-./paper-fonts}:/app/paper-fonts:ro
+    networks:
+      - default
+      - postgres_internal
+      - document_compiler_internal
     healthcheck:
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/research/history?limit=1', timeout=3).close()"]
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
       interval: 10s
       timeout: 5s
       retries: 6
       start_period: 15s
 
-  dashboard:
-    <<: *app
-    command: ["python", "-m", "streamlit", "run", "frontend/app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true", "--browser.gatherUsageStats=false"]
-    depends_on:
-      api:
-        condition: service_healthy
+  document-compiler:
+    profiles: ["documents"]
+    image: devjay-research-document-compiler:local
+    build:
+      context: .
+      dockerfile: docker/document-compiler/Dockerfile
+    restart: unless-stopped
+    init: true
+    user: "10002:10002"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     environment:
-      RESEARCH_API_URL: http://api:8000
-    ports:
-      - "127.0.0.1:8501:8501"
+      DOCUMENT_COMPILER_TOKEN: ${DOCUMENT_COMPILER_TOKEN:-}
+      DOCUMENT_RENDER_SIGNING_KEY: ${DOCUMENT_RENDER_SIGNING_KEY:-}
+      DOCUMENT_COMPILER_TIMEOUT_SECONDS: "${DOCUMENT_COMPILER_TIMEOUT_SECONDS:-90}"
+      LOG_LEVEL: "${DOCUMENT_COMPILER_LOG_LEVEL:-INFO}"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 64
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 2048
+    networks:
+      - document_compiler_internal
     healthcheck:
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3).close()"]
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=3).close()"]
       interval: 10s
       timeout: 5s
       retries: 6
+      start_period: 20s
+
+  dashboard:
+    image: devjay-research-web:local
+    build: ./web
+    restart: unless-stopped
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8501:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in the root .env file}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}
+      POSTGRES_DB: ${POSTGRES_DB:-research}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:?Set POSTGRES_APP_USER in the root .env file}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in the root .env file}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/10-enable-pgvector.sql:ro
+      - ./docker/postgres/provision-app-role.sh:/docker-entrypoint-initdb.d/20-provision-app-role.sh:ro
+    networks:
+      - postgres_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
       start_period: 15s
 
 volumes:
   sqlite_data:
   chroma_data:
+  resource_data:
+  docling_model_cache:
+  postgres_data:
+
+networks:
+  default: {}
+  postgres_internal:
+    internal: true
+  document_compiler_internal:
+    internal: true

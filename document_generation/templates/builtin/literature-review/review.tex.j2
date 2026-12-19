@@ -1,0 +1,20 @@
+\documentclass[{{ font_size_pt }}pt,{{ paper_option }}]{article}
+\usepackage[{{ geometry_options }}]{geometry}
+\usepackage{graphicx,booktabs,array}
+\usepackage[T1]{fontenc}
+{{ font_package }}
+\linespread{ {{ line_spacing }} }\selectfont
+\begin{document}
+\title{ {{ title }}{% if subtitle %}\\{\large {{ subtitle }}}{% endif %} }
+{% if authors %}\author{ {{ authors }} }{% endif %}
+\date{}
+\maketitle
+{% if not page_numbering %}\pagestyle{empty}{% elif page_start != 1 %}\setcounter{page}{ {{ page_start }} }{% endif %}
+{% if abstract %}\begin{abstract}{{ abstract }}\end{abstract}{% endif %}
+{% if keywords %}\noindent\textbf{Keywords:} {{ keywords }}\par{% endif %}
+{% for section in sections %}{{ section }}{% endfor %}
+{% if appendices %}\appendix{% for appendix in appendices %}\section{ {{ appendix.title }} }{{ appendix.body }}{% endfor %}{% endif %}
+{% if references %}\begin{thebibliography}{99}
+{% for reference in references %}\bibitem{ref{{ reference.number }}} {{ reference.text }}
+{% endfor %}\end{thebibliography}{% endif %}
+\end{document}

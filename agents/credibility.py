@@ -64,7 +64,7 @@ def _hints(batch: dict[int, list[str]]) -> dict[int, str]:
     result = invoke_json(
         "Infer a possible publication genre from these unordered keyword sets. Return each integer "
         "index once. Use unknown when signals are insufficient or conflict. "
-        + json.dumps(batch), Batch, timeout=15, max_retries=1,
+        + json.dumps(batch), Batch, timeout=15, max_retries=5,
     )
     hints = {}
     for hint in result.hints:

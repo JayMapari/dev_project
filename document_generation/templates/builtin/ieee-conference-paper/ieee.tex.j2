@@ -1,0 +1,15 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{graphicx,booktabs,array}
+\begin{document}
+\title{ {{ title }}{% if subtitle %}\\{\large {{ subtitle }}}{% endif %} }
+{% if authors %}\author{ {{ authors }} }{% endif %}
+\maketitle
+{% if not page_numbering %}\pagestyle{empty}{% elif page_start != 1 %}\setcounter{page}{ {{ page_start }} }{% endif %}
+{% if abstract %}\begin{abstract}{{ abstract }}\end{abstract}{% endif %}
+{% if keywords %}\begin{IEEEkeywords}{{ keywords }}\end{IEEEkeywords}{% endif %}
+{% for section in sections %}{{ section }}{% endfor %}
+{% if appendices %}\appendices{% for appendix in appendices %}\section{ {{ appendix.title }} }{{ appendix.body }}{% endfor %}{% endif %}
+{% if references %}\begin{thebibliography}{99}
+{% for reference in references %}\bibitem{ref{{ reference.number }}} {{ reference.text }}
+{% endfor %}\end{thebibliography}{% endif %}
+\end{document}

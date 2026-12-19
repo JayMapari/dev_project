@@ -2,21 +2,21 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from api.main import create_app
+from auth_test_utils import authenticated_app
 
 
 def test_research_request_validates_topic_before_creating_job(monkeypatch):
     from database import db
     monkeypatch.setattr(db, "create_session", lambda *args: pytest.fail("invalid input must not create a row"))
-    with TestClient(create_app()) as client:
+    with TestClient(authenticated_app()) as client:
         response = client.post("/research", json={"topic": "x"})
     assert response.status_code == 422
 
 
 def test_unknown_session_returns_404(monkeypatch):
     from database import db
-    monkeypatch.setattr(db, "get_session", lambda research_id: None)
-    with TestClient(create_app()) as client:
+    monkeypatch.setattr(db, "get_session", lambda *args: None)
+    with TestClient(authenticated_app()) as client:
         response = client.get("/research/unknown")
     assert response.status_code == 404
 
@@ -33,7 +33,7 @@ def test_provider_readiness(monkeypatch, gemini, tavily, missing):
     settings = SimpleNamespace(gemini_api_key=gemini, tavily_api_key=tavily)
     monkeypatch.setattr("api.main.get_settings", lambda: settings)
     monkeypatch.setattr(db, "create_session", lambda *args: pytest.fail("job queued without keys"))
-    with TestClient(create_app()) as client:
+    with TestClient(authenticated_app()) as client:
         assert client.get("/research/readiness").json() == {"missing_keys": missing}
         if missing:
             response = client.post("/research", json={"topic": "A valid topic"})
@@ -58,7 +58,7 @@ def test_rejected_gemini_key_has_safe_planner_error(monkeypatch, tmp_path):
         raise GoogleAuthenticationError("provider detail private-gemini")
 
     monkeypatch.setattr(langchain_google_genai, "ChatGoogleGenerativeAI", reject)
-    with TestClient(create_app()) as client:
+    with TestClient(authenticated_app()) as client:
         response = client.post("/research", json={"topic": "A test topic"})
         result = client.get("/research/" + response.json()["research_id"])
     assert result.json()["status"] == "failed"
@@ -86,7 +86,7 @@ def test_gemini_access_reports_only_the_outcome(monkeypatch, code, expected):
         return httpx.Response(code, text="private-test")
 
     monkeypatch.setattr(httpx.AsyncClient, "get", model_lookup)
-    with TestClient(create_app()) as client:
+    with TestClient(authenticated_app()) as client:
         response = client.get("/research/gemini-access")
     assert response.json() == {"status": expected}
 
@@ -105,7 +105,7 @@ def test_tavily_access_hides_account_details(monkeypatch, code, expected):
         return httpx.Response(code, text="private-test")
 
     monkeypatch.setattr(httpx.AsyncClient, "get", usage_lookup)
-    with TestClient(create_app()) as client:
+    with TestClient(authenticated_app()) as client:
         response = client.get("/research/tavily-access")
     assert response.json() == {"status": expected}
 
@@ -127,7 +127,7 @@ def test_tavily_rejection_is_reported_at_researcher(monkeypatch, tmp_path):
         raise InvalidAPIKeyError("private-tavily")
 
     monkeypatch.setattr(tavily.TavilyClient, "search", reject)
-    with TestClient(create_app()) as client:
+    with TestClient(authenticated_app()) as client:
         response = client.post("/research", json={"topic": "A test topic"})
         result = client.get("/research/" + response.json()["research_id"])
     assert result.json()["status"] == "failed"
